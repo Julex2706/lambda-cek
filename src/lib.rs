@@ -38,10 +38,10 @@ enum Binding {
 #[derive(Clone, Debug)]
 struct Closure {
     /// The expression to evaluate.
-    expr: Expr,
+    expression: Expr,
 
     /// The lexical environment belonging to the expression.
-    env: Env,
+    environment: Env,
 }
 
 /// The result of evaluating an expression.
@@ -116,14 +116,14 @@ enum Kont {
 /// computations.
 #[derive(Debug)]
 struct Machine {
-    /// The currently active environment.
-    e: Env,
-
     /// The operation currently being performed.
     control: Control,
 
+    /// The currently active environment.
+    environment: Env,
+
     /// The continuation describing the remaining computation.
-    kont: Kont,
+    continuation: Kont,
 }
 
 impl Machine {
@@ -131,11 +131,11 @@ impl Machine {
     ///
     /// Evaluation starts in the default empty environment, with a
     /// continuation that begins reconstructing the result at depth zero.
-    fn new(expr: Expr) -> Self {
+    fn new(expression: Expr) -> Self {
         Self {
-            e: Env::default(),
-            control: Control::Eval(expr),
-            kont: Kont::Quote(0, Box::new(Kont::Done)),
+            control: Control::Eval(expression),
+            environment: Env::default(),
+            continuation: Kont::Quote(0, Box::new(Kont::Done)),
         }
     }
 
@@ -152,11 +152,11 @@ impl Machine {
             // Take ownership of the current control, leaving a temporary
             // sentinel behind while the next control is being determined.
             match std::mem::replace(&mut self.control, Control::Done) {
-                Control::Eval(expr) => {
-                    match expr {
+                Control::Eval(expression) => {
+                    match expression {
                         Expr::Var(index) => {
                             // Resolve the variable through the active environment.
-                            match self.e.0.get(index).cloned() {
+                            match self.environment.0.get(index).cloned() {
                                 Some(Binding::Neutral(level)) => {
                                     // A neutral binding represents an unknown
                                     // variable, so evaluation cannot reduce it.
@@ -167,8 +167,8 @@ impl Machine {
                                 Some(Binding::Thunk(closure)) => {
                                     // Force the thunk by switching to its
                                     // original lexical environment.
-                                    self.e = closure.env;
-                                    self.control = Control::Eval(closure.expr);
+                                    self.environment = closure.environment;
+                                    self.control = Control::Eval(closure.expression);
                                 }
 
                                 None => {
@@ -182,20 +182,20 @@ impl Machine {
                         Expr::Lam(body) => {
                             // The continuation determines what this lambda
                             // means in the current computation.
-                            match std::mem::replace(&mut self.kont, Kont::Done) {
-                                Kont::Apply(argument, argument_env, next) => {
+                            match std::mem::replace(&mut self.continuation, Kont::Done) {
+                                Kont::Apply(argument, argument_environment, next) => {
                                     // Apply the lambda by binding its argument
                                     // as a thunk at the front of its environment.
-                                    self.e.0.insert(
+                                    self.environment.0.insert(
                                         0,
                                         Binding::Thunk(Closure {
-                                            expr: argument,
-                                            env: argument_env,
+                                            expression: argument,
+                                            environment: argument_environment,
                                         }),
                                     );
 
                                     // Continue evaluating the lambda body.
-                                    self.kont = *next;
+                                    self.continuation = *next;
                                     self.control = Control::Eval(*body);
                                 }
 
@@ -203,10 +203,10 @@ impl Machine {
                                     // Introduce a fresh neutral variable so
                                     // the lambda body can be normalized under
                                     // its binder.
-                                    self.e.0.insert(0, Binding::Neutral(depth));
+                                    self.environment.0.insert(0, Binding::Neutral(depth));
 
                                     // Once the body returns, rebuild the lambda.
-                                    self.kont = Kont::Lam(depth, next);
+                                    self.continuation = Kont::Lam(depth, next);
                                     self.control = Control::Eval(*body);
                                 }
 
@@ -214,11 +214,11 @@ impl Machine {
                                     // We are already reconstructing an outer
                                     // lambda, so introduce the next variable
                                     // at the following semantic level.
-                                    self.e.0.insert(0, Binding::Neutral(depth + 1));
+                                    self.environment.0.insert(0, Binding::Neutral(depth + 1));
 
                                     // Preserve the outer lambda continuation
                                     // while entering this nested lambda.
-                                    self.kont =
+                                    self.continuation =
                                         Kont::Lam(depth + 1, Box::new(Kont::Lam(depth, next)));
 
                                     self.control = Control::Eval(*body);
@@ -232,9 +232,14 @@ impl Machine {
                             // Save the argument and its lexical environment.
                             // It remains unevaluated until the function is
                             // known and actually needs to be applied.
-                            let next = std::mem::replace(&mut self.kont, Kont::Done);
+                            let next =
+                                std::mem::replace(&mut self.continuation, Kont::Done);
 
-                            self.kont = Kont::Apply(*argument, self.e.clone(), Box::new(next));
+                            self.continuation = Kont::Apply(
+                                *argument,
+                                self.environment.clone(),
+                                Box::new(next),
+                            );
 
                             // Evaluate the function first.
                             self.control = Control::Eval(*function);
@@ -245,19 +250,19 @@ impl Machine {
                 Control::Return(value) => {
                     // The returned value is processed by the next
                     // continuation in the chain.
-                    match std::mem::replace(&mut self.kont, Kont::Done) {
+                    match std::mem::replace(&mut self.continuation, Kont::Done) {
                         Kont::Done => {
                             // No further work remains. The normalized
                             // expression is the final result.
                             match value {
-                                Value::Normal(expr) => return expr,
+                                Value::Normal(expression) => return expression,
                                 Value::Neutral(_) => unreachable!(),
                             }
                         }
 
-                        Kont::Apply(argument, argument_env, next) => {
+                        Kont::Apply(argument, argument_environment, next) => {
                             // The function has finished evaluating.
-                            self.kont = *next;
+                            self.continuation = *next;
 
                             match value {
                                 Value::Neutral(function) => {
@@ -267,8 +272,8 @@ impl Machine {
                                     self.control = Control::Return(Value::Neutral(Neutral::App(
                                         Box::new(function),
                                         Closure {
-                                            expr: argument,
-                                            env: argument_env,
+                                            expression: argument,
+                                            environment: argument_environment,
                                         },
                                     )));
                                 }
@@ -288,7 +293,7 @@ impl Machine {
                                 Value::Neutral(Neutral::Var(level)) => {
                                     // Convert its semantic level into a
                                     // de Bruijn index.
-                                    self.kont = *next;
+                                    self.continuation = *next;
 
                                     self.control = Control::Return(Value::Normal(Expr::Var(
                                         depth - level - 1,
@@ -299,7 +304,7 @@ impl Machine {
                                     // Normalize the neutral function first.
                                     // The continuation remembers the argument
                                     // so it can be normalized afterward.
-                                    self.kont = Kont::Quote(
+                                    self.continuation = Kont::Quote(
                                         depth,
                                         Box::new(Kont::NeutralAppFunction(argument, depth, next)),
                                     );
@@ -307,12 +312,12 @@ impl Machine {
                                     self.control = Control::Return(Value::Neutral(*function));
                                 }
 
-                                Value::Normal(expr) => {
+                                Value::Normal(expression) => {
                                     // Already reconstructed syntax needs no
                                     // additional conversion.
-                                    self.kont = *next;
+                                    self.continuation = *next;
 
-                                    self.control = Control::Return(Value::Normal(expr));
+                                    self.control = Control::Return(Value::Normal(expression));
                                 }
                             }
                         }
@@ -320,19 +325,22 @@ impl Machine {
                         Kont::Lam(depth, next) => {
                             // The body of a lambda has finished normalizing.
                             match value {
-                                Value::Normal(expr) => {
+                                Value::Normal(expression) => {
                                     // Rebuild the lambda around its normal body.
-                                    self.kont = *next;
+                                    self.continuation = *next;
 
-                                    self.control =
-                                        Control::Return(Value::Normal(Expr::Lam(Box::new(expr))));
+                                    self.control = Control::Return(Value::Normal(Expr::Lam(
+                                        Box::new(expression),
+                                    )));
                                 }
 
                                 Value::Neutral(neutral) => {
                                     // A neutral body still needs to be
                                     // reconstructed at the current depth.
-                                    self.kont =
-                                        Kont::Quote(depth + 1, Box::new(Kont::Lam(depth, next)));
+                                    self.continuation = Kont::Quote(
+                                        depth + 1,
+                                        Box::new(Kont::Lam(depth, next)),
+                                    );
 
                                     self.control = Control::Return(Value::Neutral(neutral));
                                 }
@@ -345,15 +353,15 @@ impl Machine {
                                 Value::Normal(function) => {
                                     // Quote the argument next, then rebuild
                                     // the complete neutral application.
-                                    self.kont = Kont::Quote(
+                                    self.continuation = Kont::Quote(
                                         depth,
                                         Box::new(Kont::NeutralAppArgument(function, next)),
                                     );
 
                                     // Evaluate the argument in its own
                                     // lexical environment.
-                                    self.e = argument.env;
-                                    self.control = Control::Eval(argument.expr);
+                                    self.environment = argument.environment;
+                                    self.control = Control::Eval(argument.expression);
                                 }
 
                                 Value::Neutral(_) => {
@@ -367,7 +375,7 @@ impl Machine {
                             // now been reconstructed in normal form.
                             match value {
                                 Value::Normal(argument) => {
-                                    self.kont = *next;
+                                    self.continuation = *next;
 
                                     self.control = Control::Return(Value::Normal(Expr::App(
                                         Box::new(function),
@@ -396,8 +404,8 @@ impl Machine {
 /// the result is returned.
 ///
 /// The expression must be closed. An unbound variable causes a panic.
-pub fn normalize(expr: Expr) -> Expr {
-    Machine::new(expr).run()
+pub fn normalize(expression: Expr) -> Expr {
+    Machine::new(expression).run()
 }
 
 #[cfg(test)]
@@ -406,48 +414,48 @@ mod tests {
 
     #[test]
     fn normalize_applied_lambda() {
-        let expr = Expr::App(
+        let expression = Expr::App(
             Box::new(Expr::Lam(Box::new(Expr::Lam(Box::new(Expr::Var(1)))))),
             Box::new(Expr::Lam(Box::new(Expr::Var(0)))),
         );
 
         let expected = Expr::Lam(Box::new(Expr::Lam(Box::new(Expr::Var(0)))));
 
-        assert_eq!(normalize(expr), expected);
+        assert_eq!(normalize(expression), expected);
     }
 
     #[test]
     fn normalize_inside_lambda() {
-        let expr = Expr::Lam(Box::new(Expr::App(
+        let expression = Expr::Lam(Box::new(Expr::App(
             Box::new(Expr::Lam(Box::new(Expr::Var(0)))),
             Box::new(Expr::Var(0)),
         )));
 
         let expected = Expr::Lam(Box::new(Expr::Var(0)));
 
-        assert_eq!(normalize(expr), expected);
+        assert_eq!(normalize(expression), expected);
     }
 
     #[test]
     fn preserve_neutral_application() {
-        let expr = Expr::Lam(Box::new(Expr::App(
+        let expression = Expr::Lam(Box::new(Expr::App(
             Box::new(Expr::Var(0)),
             Box::new(Expr::Var(0)),
         )));
 
-        assert_eq!(normalize(expr.clone()), expr);
+        assert_eq!(normalize(expression.clone()), expression);
     }
 
     #[test]
     fn normalize_nested_lambdas() {
-        let expr = Expr::Lam(Box::new(Expr::Lam(Box::new(Expr::App(
+        let expression = Expr::Lam(Box::new(Expr::Lam(Box::new(Expr::App(
             Box::new(Expr::Lam(Box::new(Expr::Var(0)))),
             Box::new(Expr::Var(1)),
         )))));
 
         let expected = Expr::Lam(Box::new(Expr::Lam(Box::new(Expr::Var(1)))));
 
-        assert_eq!(normalize(expr), expected);
+        assert_eq!(normalize(expression), expected);
     }
 
     #[test]
@@ -463,13 +471,13 @@ mod tests {
             )))),
         );
 
-        let expr = Expr::App(
+        let expression = Expr::App(
             Box::new(Expr::Lam(Box::new(Expr::Lam(Box::new(Expr::Var(0)))))),
             Box::new(omega),
         );
 
         let expected = Expr::Lam(Box::new(Expr::Var(0)));
 
-        assert_eq!(normalize(expr), expected);
+        assert_eq!(normalize(expression), expected);
     }
 }
