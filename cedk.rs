@@ -3,20 +3,20 @@
 //! ```text
 //! <c, e, s, k>  c: Control, e: Env, s: Store, k: Kont
 //! {}             empty e
-//! k1(x) >> k2    frame k1(x, k2)
+//! K1(x) >> k2    frame K1(x, k2)
 //! e[x: i]        insert x = i: Addr
 //! s[i: t]        write t: Slot at address i
 //! s + t          push t on s, giving a fresh address i = len(s)
 //! (Lam(p,b), e)  Clo
 //! "#x"           the name x with a '#' prefix: marks a real free variable
 //!
-//! Control  eval(x: Expr)    evaluating x
-//!          ret(v: Value)    returning v
-//!          read(v: Value)   reading v back
-//!          readn(n: Neutral)  reading n back
-//!          reads(i: Addr)   reading the slot at i back
-//!          reade(x: Expr)   reading x back in e
-//!          out(x: Expr)     finished reading, x is the result so far
+//! Control  Eval(x: Expr)              evaluating x
+//!          Ret(v: Value)              returning v
+//!          Read(v: Value)             reading v back
+//!          ReadNeutral(n: Neutral)    reading n back
+//!          ReadSlot(i: Addr)          reading the slot at i back
+//!          ReadExpr(x: Expr)          reading x back in e
+//!          Out(x: Expr)               finished reading, x is the result so far
 //! Expr     Var(x) | Lam(p, b) | App(f, a)
 //! Addr     index into the store
 //! Env      Name -> Addr
@@ -28,66 +28,66 @@
 //!          (a real free variable is stored as Free("#x"), renamed the
 //!           first time it is encountered; a binder read back is stored
 //!           as Free(p), plain, so it prints without '#')
-//! Kont     halt | arg(a: Expr, e: Env) >> k | upd(i: Addr) >> k
-//!          | rlam(p) >> k          wrap the body read in Lam(p, _)
-//!          | rnarg(i: Addr) >> k   after the function, read slot i
-//!          | rearg(a: Expr, e: Env) >> k  after the function, read a in e
-//!          | rapp(f: Expr) >> k    build App(f, _) from the argument read
+//! Kont     Halt | Arg(a: Expr, e: Env) >> k | Upd(i: Addr) >> k
+//!          | ReadLam(p) >> k                      wrap the body read in Lam(p, _)
+//!          | ReadNeutralArg(i: Addr) >> k         after the function, read slot i
+//!          | ReadExprArg(a: Expr, e: Env) >> k    after the function, read a in e
+//!          | ReadApp(f: Expr) >> k                build App(f, _) from the argument read
 //!
-//! start:  <eval(expr), {}, {}, halt>
-//! result: <out(x), {}, s, halt>
+//! start:  <Eval(expr), {}, {}, Halt>
+//! result: <Out(x), {}, s, Halt>
 //!
-//! <eval(Var(x)), e, s, k>
-//!   -> if x not in e:  <ret(Neu(Free("#x"))), {}, s, k>
+//! <Eval(Var(x)), e, s, k>
+//!   -> if x not in e:  <Ret(Neu(Free("#x"))), {}, s, k>
 //!      else:           let i = e[x] in match s[i]
-//!                        Lazy(a, e'): <eval(a), e', s, upd(i) >> k>
-//!                        Done(v):     <ret(v), {}, s, k>
-//! <eval(Lam(p, b)), e, s, k>
-//!   -> <ret((Lam(p, b), e)), {}, s, k>
-//! <eval(App(f, a)), e, s, k>
-//!   -> <eval(f), e, s, arg(a, e) >> k>
-//! <ret(v), {}, s, upd(i) >> k>
-//!   -> <ret(v), {}, s[i: Done(v)], k>
-//! <ret(f), {}, s, arg(a, e) >> k>
+//!                        Lazy(a, e'): <Eval(a), e', s, Upd(i) >> k>
+//!                        Done(v):     <Ret(v), {}, s, k>
+//! <Eval(Lam(p, b)), e, s, k>
+//!   -> <Ret((Lam(p, b), e)), {}, s, k>
+//! <Eval(App(f, a)), e, s, k>
+//!   -> <Eval(f), e, s, Arg(a, e) >> k>
+//! <Ret(v), {}, s, Upd(i) >> k>
+//!   -> <Ret(v), {}, s[i: Done(v)], k>
+//! <Ret(f), {}, s, Arg(a, e) >> k>
 //!   -> let t = if a is Var(x) and x not in e:  Done(Neu(Free("#x")))
 //!              else:                           Lazy(a, e)
 //!      (a free x is fixed as Free now, in the env it occurred in, so
 //!       a binder named x can never capture it later)
 //!      let s' = s + t, i = its address
-//!      if f is (Lam(p, b), e'):  <eval(b), e'[p: i], s', k>
-//!      else f is Neu(n):         <ret(Neu(App(n, i))), {}, s', k>
-//! <ret(v), {}, s, halt>
-//!   -> <read(v), {}, s, halt>
+//!      if f is (Lam(p, b), e'):  <Eval(b), e'[p: i], s', k>
+//!      else f is Neu(n):         <Ret(Neu(App(n, i))), {}, s', k>
+//! <Ret(v), {}, s, Halt>
+//!   -> <Read(v), {}, s, Halt>
 //!
-//! <read((Lam(p, b), e)), {}, s, k>
+//! <Read((Lam(p, b), e)), {}, s, k>
 //!   -> (the binder becomes a plain, not renamed, free variable p)
 //!      let s' = s + Done(Neu(Free(p))), i = its address
-//!      <reade(b), e[p: i], s', rlam(p) >> k>
-//! <read(Neu(n)), {}, s, k>
-//!   -> <readn(n), {}, s, k>
-//! <readn(Free(x)), {}, s, k>
-//!   -> <out(Var(x)), {}, s, k>
-//! <readn(App(n, i)), {}, s, k>
-//!   -> <readn(n), {}, s, rnarg(i) >> k>
-//! <reads(i), {}, s, k>
+//!      <ReadExpr(b), e[p: i], s', ReadLam(p) >> k>
+//! <Read(Neu(n)), {}, s, k>
+//!   -> <ReadNeutral(n), {}, s, k>
+//! <ReadNeutral(Free(x)), {}, s, k>
+//!   -> <Out(Var(x)), {}, s, k>
+//! <ReadNeutral(App(n, i)), {}, s, k>
+//!   -> <ReadNeutral(n), {}, s, ReadNeutralArg(i) >> k>
+//! <ReadSlot(i), {}, s, k>
 //!   -> match s[i]
-//!        Lazy(a, e'): <reade(a), e', s, k>
-//!        Done(v):     <read(v), {}, s, k>
-//! <reade(Var(x)), e, s, k>
-//!   -> if x in e:      <reads(e[x]), {}, s, k>
-//!      else:           <out(Var("#x")), {}, s, k>
-//! <reade(Lam(p, b)), e, s, k>
-//!   -> <read((Lam(p, b), e)), {}, s, k>
-//! <reade(App(f, a)), e, s, k>
-//!   -> <reade(f), e, s, rearg(a, e) >> k>
-//! <out(f), {}, s, rnarg(i) >> k>
-//!   -> <reads(i), {}, s, rapp(f) >> k>
-//! <out(f), {}, s, rearg(a, e) >> k>
-//!   -> <reade(a), e, s, rapp(f) >> k>
-//! <out(a), {}, s, rapp(f) >> k>
-//!   -> <out(App(f, a)), {}, s, k>
-//! <out(b), {}, s, rlam(p) >> k>
-//!   -> <out(Lam(p, b)), {}, s, k>
+//!        Lazy(a, e'): <ReadExpr(a), e', s, k>
+//!        Done(v):     <Read(v), {}, s, k>
+//! <ReadExpr(Var(x)), e, s, k>
+//!   -> if x in e:      <ReadSlot(e[x]), {}, s, k>
+//!      else:           <Out(Var("#x")), {}, s, k>
+//! <ReadExpr(Lam(p, b)), e, s, k>
+//!   -> <Read((Lam(p, b), e)), {}, s, k>
+//! <ReadExpr(App(f, a)), e, s, k>
+//!   -> <ReadExpr(f), e, s, ReadExprArg(a, e) >> k>
+//! <Out(f), {}, s, ReadNeutralArg(i) >> k>
+//!   -> <ReadSlot(i), {}, s, ReadApp(f) >> k>
+//! <Out(f), {}, s, ReadExprArg(a, e) >> k>
+//!   -> <ReadExpr(a), e, s, ReadApp(f) >> k>
+//! <Out(a), {}, s, ReadApp(f) >> k>
+//!   -> <Out(App(f, a)), {}, s, k>
+//! <Out(b), {}, s, ReadLam(p) >> k>
+//!   -> <Out(Lam(p, b)), {}, s, k>
 //! ```
 
 use std::collections::HashMap;
@@ -160,20 +160,20 @@ enum Kont {
         i: Addr,
         k: Box<Kont>,
     },
-    RdLam {
+    ReadLam {
         p: Name,
         k: Box<Kont>,
     },
-    RdNeuArg {
+    ReadNeutralArg {
         i: Addr,
         k: Box<Kont>,
     },
-    RdExprArg {
+    ReadExprArg {
         a: Expr,
         e: Env,
         k: Box<Kont>,
     },
-    RdApp {
+    ReadApp {
         f: Expr,
         k: Box<Kont>,
     },
@@ -284,7 +284,7 @@ fn eval(expr: Expr) -> Expr {
 
                 cont = Control::ReadExpr(b);
                 env = e0;
-                kont = Kont::RdLam {
+                kont = Kont::ReadLam {
                     p,
                     k: Box::new(k),
                 };
@@ -303,7 +303,7 @@ fn eval(expr: Expr) -> Expr {
             (Control::ReadNeutral(Neutral::App { n, i }), _, k) => {
                 cont = Control::ReadNeutral(*n);
                 env = Env::default();
-                kont = Kont::RdNeuArg {
+                kont = Kont::ReadNeutralArg {
                     i,
                     k: Box::new(k),
                 };
@@ -339,23 +339,23 @@ fn eval(expr: Expr) -> Expr {
             (Control::ReadExpr(Expr::App { f, a }), e, k) => {
                 cont = Control::ReadExpr(*f);
                 env = e.clone();
-                kont = Kont::RdExprArg {
+                kont = Kont::ReadExprArg {
                     a: *a,
                     e,
                     k: Box::new(k),
                 };
             }
-            (Control::Out(f), _, Kont::RdNeuArg { i, k }) => {
+            (Control::Out(f), _, Kont::ReadNeutralArg { i, k }) => {
                 cont = Control::ReadSlot(i);
                 env = Env::default();
-                kont = Kont::RdApp { f, k };
+                kont = Kont::ReadApp { f, k };
             }
-            (Control::Out(f), _, Kont::RdExprArg { a, e, k }) => {
+            (Control::Out(f), _, Kont::ReadExprArg { a, e, k }) => {
                 cont = Control::ReadExpr(a);
                 env = e;
-                kont = Kont::RdApp { f, k };
+                kont = Kont::ReadApp { f, k };
             }
-            (Control::Out(a), _, Kont::RdApp { f, k }) => {
+            (Control::Out(a), _, Kont::ReadApp { f, k }) => {
                 cont = Control::Out(Expr::App {
                     f: Box::new(f),
                     a: Box::new(a),
@@ -363,7 +363,7 @@ fn eval(expr: Expr) -> Expr {
                 env = Env::default();
                 kont = *k;
             }
-            (Control::Out(b), _, Kont::RdLam { p, k }) => {
+            (Control::Out(b), _, Kont::ReadLam { p, k }) => {
                 cont = Control::Out(Expr::Lam {
                     p,
                     b: Box::new(b),
@@ -406,7 +406,7 @@ fn main() {
     // B = (λx. λy. x y w) (λa. a)
     // never evaluated, only read back (as a lazy neutral argument):
     //   ReadSlot(Lazy), ReadExpr(App/Lam/Var bound/Var free),
-    //   RdExprArg, RdApp, RdLam, Read(Clo), ReadSlot(Done binder)
+    //   ReadExprArg, ReadApp, ReadLam, Read(Clo), ReadSlot(Done binder)
     let b = app(
         lam("x", lam("y", app(app(var("x"), var("y")), var("w")))),
         lam("a", var("a")),
@@ -416,8 +416,8 @@ fn main() {
     //
     // eval:  App, Lam, Var (free / Lazy / Done), Arg with Clo and with Neu,
     //        Arg with a free Var (Done) and with an expr (Lazy), Upd, Halt
-    // read:  Read(Neu), ReadNeutral(App/Free), RdNeuArg, ReadSlot(Lazy/Done),
-    //        ReadExpr(Var in env: g), Read(Clo: λv. v), RdLam, Out at Halt
+    // read:  Read(Neu), ReadNeutral(App/Free), ReadNeutralArg, ReadSlot(Lazy/Done),
+    //        ReadExpr(Var in env: g), Read(Clo: λv. v), ReadLam, Out at Halt
     let expr = app(
         lam(
             "g",
